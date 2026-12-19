@@ -1,50 +1,63 @@
+import { requireIdentity } from "../../../cursor/identity";
 import { deskMode, startTurn } from "../../../lib/agent";
+import {
+  callerKey,
+  hostedSessionKey,
+  ownedSession,
+  privateJson,
+  rememberSession,
+  takeChatTurn,
+} from "../../../lib/desk-state";
 import { publicError } from "../../../lib/public-error";
 
-const SESSION_KEY = /^[A-Za-z0-9:_-]{8,80}$/;
-
 export async function POST(request: Request) {
-  let payload: {
-    message?: unknown;
-    sessionKey?: unknown;
-    sessionId?: unknown;
-    continuationToken?: unknown;
-  };
+  const identity = await requireIdentity(request);
+  if (identity instanceof Response) {
+    return identity;
+  }
+
+  let payload: { message?: unknown; sessionId?: unknown };
   try {
-    payload = (await request.json()) as { message?: unknown; sessionKey?: unknown };
+    payload = (await request.json()) as { message?: unknown; sessionId?: unknown };
   } catch {
-    return Response.json({ error: "Send a JSON body." }, { status: 400 });
+    return privateJson({ error: "Send a JSON body." }, 400);
   }
 
   const message = typeof payload.message === "string" ? payload.message.trim() : "";
-  const sessionKey =
-    typeof payload.sessionKey === "string" ? payload.sessionKey.trim() : "";
-
   if (message.length === 0 || message.length > 8000) {
-    return Response.json({ error: "Message must be 1 to 8000 characters." }, { status: 400 });
-  }
-  if (!SESSION_KEY.test(sessionKey)) {
-    return Response.json({ error: "Session key is invalid." }, { status: 400 });
+    return privateJson({ error: "Message must be 1 to 8000 characters." }, 400);
   }
 
-  const sessionId = typeof payload.sessionId === "string" ? payload.sessionId : "";
-  const continuationToken =
-    typeof payload.continuationToken === "string" ? payload.continuationToken : "";
-  const existing =
-    sessionId && continuationToken ? { sessionId, continuationToken } : undefined;
+  const owner = callerKey(identity.sub, identity.stage);
+  if (!takeChatTurn(owner)) {
+    return privateJson({ error: "提问太频繁，请稍后再试。" }, 429);
+  }
+
+  const requestedSession =
+    typeof payload.sessionId === "string" ? payload.sessionId.trim() : "";
+  const existingRecord = requestedSession ? ownedSession(owner, requestedSession) : null;
+  if (requestedSession && !existingRecord) {
+    return privateJson({ error: "这次会话无效，请刷新页面后再试。" }, 404);
+  }
 
   try {
-    const started = await startTurn(message, sessionKey, existing);
-    return Response.json({
+    const started = await startTurn(
+      message,
+      hostedSessionKey(identity.sub, identity.stage),
+      existingRecord
+        ? {
+            sessionId: requestedSession,
+            continuationToken: existingRecord.continuationToken ?? "",
+          }
+        : undefined,
+    );
+    rememberSession(owner, started.sessionId, started.continuationToken);
+    return privateJson({
       sessionId: started.sessionId,
-      continuationToken: started.continuationToken,
       mode: started.mode,
       configured: deskMode() !== "unconfigured",
     });
   } catch (error) {
-    return Response.json(
-      { error: publicError(error, "分析请求没有被接受。") },
-      { status: 502 },
-    );
+    return privateJson({ error: publicError(error, "分析请求没有被接受。") }, 502);
   }
 }

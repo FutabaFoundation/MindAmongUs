@@ -1,15 +1,11 @@
 "use client";
 
-import { FormEvent, useMemo, useRef, useState } from "react";
+import { FormEvent, useRef, useState } from "react";
 
 type Bubble = {
   role: "you" | "analyst";
   text: string;
 };
-
-function newSessionKey(): string {
-  return `desk:${crypto.randomUUID()}`;
-}
 
 function buildBrief(form: FormData): string {
   const instrument = String(form.get("instrument") ?? "").trim();
@@ -74,14 +70,12 @@ async function waitForReply(sessionId: string): Promise<string> {
 }
 
 export default function DeskPage() {
-  const sessionKey = useMemo(() => newSessionKey(), []);
   const [thread, setThread] = useState<Bubble[]>([]);
   const [draft, setDraft] = useState("");
   const [status, setStatus] = useState("把盘面写在左边，或直接在下方提问。");
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [continuationToken, setContinuationToken] = useState<string | null>(null);
   const [phase, setPhase] = useState<"idle" | "running" | "ready" | "failed">("idle");
   const formRef = useRef<HTMLFormElement>(null);
 
@@ -101,21 +95,20 @@ export default function DeskPage() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           message: trimmed,
-          sessionKey,
           sessionId,
-          continuationToken,
         }),
       });
       const body = (await response.json()) as {
         error?: string;
         sessionId?: string;
-        continuationToken?: string | null;
       };
+      if (response.status === 401) {
+        throw new Error("请先登录后再分析。");
+      }
       if (!response.ok || !body.sessionId) {
         throw new Error(body.error || "分析请求没有被接受");
       }
       setSessionId(body.sessionId);
-      setContinuationToken(body.continuationToken ?? null);
       const reply = await waitForReply(body.sessionId);
       setThread((current) => [...current, { role: "analyst", text: reply }]);
       setPhase("ready");
